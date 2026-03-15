@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="uk">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Моніторинг ТП 110/10 кВ - Варіант 3</title>
+    <style>
+        :root {
+            --primary-bg: #f0f2f5;
+            --card-bg: #ffffff;
+            --text-main: #1a202c;
+            --accent-blue: #3182ce;
+            --status-normal: #48bb78;
+            --status-warning: #ecc94b;
+            --status-critical: #f56565;
+            --transition: all 0.3s ease;
+        }
+
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: var(--primary-bg);
+            color: var(--text-main);
+            line-height: 1.6;
+            padding: 20px;
+        }
+
+        header {
+            text-align: center;
+            background: var(--card-bg);
+            padding: 2rem;
+            border-radius: 12px;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);
+            margin-bottom: 2rem;
+        }
+
+        .controls {
+            display: flex;
+            justify-content: center;
+            gap: 15px;
+            margin-bottom: 2rem;
+            flex-wrap: wrap;
+        }
+
+        .btn {
+            padding: 12px 24px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: var(--transition);
+        }
+
+        .btn-primary {
+            background: var(--accent-blue);
+            color: white;
+        }
+
+        .btn-danger {
+            background: var(--status-critical);
+            color: white;
+        }
+
+        .btn-success {
+            background: var(--status-normal);
+            color: white;
+        }
+
+        .btn:hover {
+            transform: translateY(-2px);
+            opacity: 0.9;
+        }
+
+        .dashboard {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 20px;
+            margin-bottom: 2rem;
+        }
+
+        .card {
+            background: var(--card-bg);
+            padding: 1.5rem;
+            border-radius: 12px;
+            text-align: center;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.05);
+            border-top: 5px solid transparent;
+            transition: var(--transition);
+        }
+
+        .card:hover {
+            transform: scale(1.02);
+        }
+
+        .value-display {
+            font-size: 2.5rem;
+            font-weight: bold;
+            margin: 10px 0;
+        }
+
+        .unit {
+            color: #718096;
+            font-size: 1.1rem;
+        }
+
+        .extra-systems {
+            display: flex;
+            gap: 20px;
+            justify-content: space-around;
+            background: var(--card-bg);
+            padding: 1.5rem;
+            border-radius: 12px;
+            margin-top: 2rem;
+        }
+
+        .system-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .dot {
+            height: 12px;
+            width: 12px;
+            border-radius: 50%;
+            display: inline-block;
+        }
+
+        @media (max-width: 768px) {
+            .controls {
+                flex-direction: column;
+            }
+
+            .extra-systems {
+                flex-direction: column;
+                gap: 10px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+
+    <header>
+        <h1>Моніторинг Трансформаторної підстанції 110/10 кВ</h1>
+        <p>Останнє оновлення: <span id="timestamp" aria-live="polite">--:--:--</span></p>
+    </header>
+
+    <main>
+        <section class="controls">
+            <button onclick="manualUpdate()" class="btn btn-primary" aria-label="Оновити дані вручну">Оновити
+                зараз</button>
+            <button id="toggleBtn" onclick="toggleAutoUpdate()" class="btn btn-success">Увімкнути
+                автооновлення</button>
+            <span id="timerStatus" style="align-self: center; font-weight: bold;">Автооновлення: ВИМКНЕНО</span>
+        </section>
+
+        <section class="dashboard" id="mainDashboard">
+        </section>
+
+        <section class="extra-systems">
+            <div class="system-item">
+                <span class="dot" id="oltcStatus" style="background: var(--status-normal);"></span>
+                <strong>РПН:</strong> <span id="oltcValue">Стабільна робота</span>
+            </div>
+            <div class="system-item">
+                <span class="dot" id="coolingStatus" style="background: var(--status-normal);"></span>
+                <strong>Охолодження:</strong> <span id="coolingValue">Очікування</span>
+            </div>
+            <div class="system-item">
+                <span class="dot" id="oilLevelStatus" style="background: var(--status-normal);"></span>
+                <strong>Рівень масла:</strong> <span id="oilLevelValue">Норма</span>
+            </div>
+        </section>
+    </main>
+
+
+    <script>
+        const SENSOR_CONFIG = [
+            { id: 'u_prim', label: 'Напруга первинна', unit: 'кВ', min: 105, max: 115, norm: [108, 112] },
+            { id: 'u_sec', label: 'Напруга вторинна', unit: 'кВ', min: 9.5, max: 10.5, norm: [9.8, 10.2] },
+            { id: 'i_load', label: 'Струм навантаження', unit: 'А', min: 50, max: 400, norm: [100, 350] },
+            { id: 't_oil', label: 'Температура масла', unit: '°C', min: 40, max: 95, norm: [50, 75] }
+        ];
+
+        let updateTimer = null;
+
+        function generateSensorData() {
+            return SENSOR_CONFIG.map(sensor => ({
+                ...sensor,
+                currentValue: (Math.random() * (sensor.max - sensor.min) + sensor.min).toFixed(1)
+            }));
+        }
+
+        function checkStatus(value, limits) {
+            const val = parseFloat(value);
+            if (val >= limits[0] && val <= limits[1]) return 'normal';
+            return 'critical';
+        }
+
+        function formatTimestamp() {
+            return new Date().toLocaleTimeString('uk-UA');
+        }
+
+        function updateDisplay(data) {
+            const dashboard = document.getElementById('mainDashboard');
+            dashboard.innerHTML = '';
+
+            data.forEach(item => {
+                const status = checkStatus(item.currentValue, item.norm);
+                const card = document.createElement('div');
+                card.className = 'card';
+                card.style.borderTopColor = `var(--status-${status})`;
+
+                card.innerHTML = `
+                    <h3>${item.label}</h3>
+                    <div class="value-display" style="color: var(--status-${status})">${item.currentValue}</div>
+                    <div class="unit">${item.unit}</div>
+                    <p style="font-size: 0.8rem; color: #a0aec0;">Норма: ${item.norm[0]}-${item.norm[1]}</p>
+                `;
+                dashboard.appendChild(card);
+            });
+
+            updateExtraSystems(data);
+            document.getElementById('timestamp').textContent = formatTimestamp();
+        }
+
+        function updateExtraSystems(data) {
+            const temp = parseFloat(data.find(d => d.id === 't_oil').currentValue);
+            const coolingVal = document.getElementById('coolingValue');
+            const coolingDot = document.getElementById('coolingStatus');
+
+            if (temp > 75) {
+                coolingVal.textContent = "АКТИВНЕ (Примусове)";
+                coolingDot.style.background = "var(--status-warning)";
+            } else {
+                coolingVal.textContent = "Очікування";
+                coolingDot.style.background = "var(--status-normal)";
+            }
+
+            document.getElementById('oltcValue').textContent = `Ступінь ${Math.floor(Math.random() * 5)}`;
+        }
+
+        function manualUpdate() {
+            const newData = generateSensorData();
+            updateDisplay(newData);
+        }
+
+        function toggleAutoUpdate() {
+            const btn = document.getElementById('toggleBtn');
+            const statusLabel = document.getElementById('timerStatus');
+
+            if (updateTimer) {
+                clearInterval(updateTimer);
+                updateTimer = null;
+                btn.textContent = "Увімкнути автооновлення";
+                btn.className = "btn btn-success";
+                statusLabel.textContent = "Автооновлення: ВИМКНЕНО";
+            } else {
+                updateTimer = setInterval(manualUpdate, 3000);
+                btn.textContent = "Зупинити автооновлення";
+                btn.className = "btn btn-danger";
+                statusLabel.textContent = "Автооновлення: ПРАЦЮЄ (3с)";
+            }
+        }
+
+        window.onload = manualUpdate;
+    </script>
+</body>
+
+</html>
